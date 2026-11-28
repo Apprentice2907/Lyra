@@ -9,7 +9,7 @@ A vinyl-style music player for the web, with **Encore**: a next-song recommender
 **The player**
 - A turntable Now Playing view, with an arc seek bar and a volume knob.
 - A rotary Explore wheel, plus Home, Search, Liked songs and playlists.
-- Streams through the community [JioSaavn API](https://github.com/sumitkolhe/jiosaavn-api).
+- Streams from JioSaavn through its own small server function, `/api/music` (`api/music.mjs`), which answers like the community [JioSaavn API](https://github.com/sumitkolhe/jiosaavn-api) it was built on. That API's hosted copies went down in November 2026.
 - An offline demo collection, synthesised live with the Web Audio API.
 
 **Encore, the next-song recommender** ([full design and verification](docs/ENCORE.md))

@@ -1,5 +1,5 @@
-/* Local server for LYRA: the static app plus the /api/mood function, the
-   same code Vercel runs.
+/* Local server for LYRA: the static app plus the /api/mood and /api/music
+   functions, the same code Vercel runs.
 
      node tools/dev-server.mjs            Claude via ANTHROPIC_API_KEY
      node tools/dev-server.mjs --fake     the offline stand-in (no key, no cost)
@@ -23,6 +23,9 @@ const mood = fake
   ? createHandler({ requireKey: false, getClient: async () => (await import('./fake-claude.mjs')).fakeClient() })
   : createHandler();
 
+const { createHandler: createMusic } = await import(pathToFileURL(path.join(root, 'api', 'music.mjs')).href);
+const music = createMusic();
+
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
@@ -36,6 +39,10 @@ function blocked(rel) {
 
 const server = http.createServer(async function (req, res) {
   var url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/api/music' || url.pathname.startsWith('/api/music/')) {
+    music(req, res).catch(function (e) { res.statusCode = 500; res.end(String(e && e.message)); });
+    return;
+  }
   if (url.pathname === '/api/mood') {
     var chunks = [], size = 0;
     req.on('data', function (c) { size += c.length; if (size <= 16000) chunks.push(c); });

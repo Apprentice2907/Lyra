@@ -35,11 +35,28 @@ var CACHE_DIR = path.join(ROOT, 'data', 'cache');
 var CACHE = path.join(CACHE_DIR, 'features.json');
 var MARGIN = 0.1;
 
-/* ── the app's API client, in Node ── */
+/* ── the app's API client, in Node ──
+   '/api/music' (LYRA's own music function) is answered in-process by the
+   same code Vercel runs, so this works without a server. */
+var saavn = null;
+function musicFetch(url, init) {
+  url = String(url);
+  if (url.indexOf('/api/music') !== 0) return fetch(url, init);
+  var u = new URL(url, 'http://localhost');
+  return (saavn || (saavn = import(require('url').pathToFileURL(path.join(ROOT, 'api', '_lib', 'saavn.mjs')).href)))
+    .then(function (m) {
+      return m.route(u.pathname.replace(/^\/api\/music\/?/, ''), u.searchParams).then(function (data) {
+        return new Response(JSON.stringify({ success: true, data: data }), { status: 200 });
+      }, function (e) {
+        return new Response(JSON.stringify({ success: false, message: e.message }), { status: e.status || 500 });
+      });
+    });
+}
+
 function loadApi() {
   var entities = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', '#39': "'" };
   var sandbox = {
-    fetch: fetch, AbortController: AbortController, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console,
+    fetch: musicFetch, AbortController: AbortController, setTimeout: setTimeout, clearTimeout: clearTimeout, console: console,
     document: {
       createElement: function () {
         return {
@@ -128,7 +145,7 @@ function findSong(api, q, pick) {
 function findArtist(cfg, name) {
   if (!name) return Promise.resolve(null);
   var base = (cfg.apiBases || [])[0];
-  return fetch(base + '/search/artists?query=' + encodeURIComponent(name) + '&limit=5').then(function (r) { return r.json(); }).then(function (j) {
+  return musicFetch(base + '/search/artists?query=' + encodeURIComponent(name) + '&limit=5').then(function (r) { return r.json(); }).then(function (j) {
     var res = ((j && j.data && j.data.results) || []).filter(function (a) { return P.lc(a.name) === P.lc(name); })[0];
     return res ? String(res.id) : null;
   }).catch(function () { return null; });

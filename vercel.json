@@ -1,0 +1,6 @@
+{
+  "regions": ["bom1"],
+  "rewrites": [
+    { "source": "/api/music/:path*", "destination": "/api/music?path=:path*" }
+  ]
+}

@@ -1,4 +1,5 @@
-/* Thin client for the JioSaavn API (sumitkolhe/jiosaavn-api).
+/* Thin client for the JioSaavn API: LYRA's own /api/music, which answers like
+   the community sumitkolhe/jiosaavn-api (see api/music.mjs).
    Every song is mapped to the player's track shape:
    { id, sid, title, artist, album, duration, art, artSmall, src }
    plus what the recommender reads: albumId, year, playCount, explicit. */
@@ -6,7 +7,7 @@
   'use strict';
 
   var cfg = window.VINYL_CONFIG || {};
-  var bases = (cfg.apiBases && cfg.apiBases.length ? cfg.apiBases : ['https://saavn.sumit.co/api']).slice();
+  var bases = (cfg.apiBases && cfg.apiBases.length ? cfg.apiBases : ['/api/music']).slice();
   var working = null;
   var TIMEOUT = 10000;
 
