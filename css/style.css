@@ -1503,3 +1503,74 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid rgba(70, 90,
 .enc-m-bar { height: calc(6 * var(--u)); border-radius: calc(3 * var(--u)); background: #e3e7ef; overflow: hidden; }
 .enc-m-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #2c2e34, #60646e); }
 .enc-ctrl { margin-top: calc(10 * var(--u)); }
+
+/* ── Mood reader: Encore panel + Home card ───────────────────── */
+
+.enc-mood {
+  font-size: calc(20 * var(--u));
+  line-height: calc(26 * var(--u));
+  font-weight: 700;
+  letter-spacing: -.03em;
+  color: var(--ink);
+}
+.enc-mood-why { margin: calc(8 * var(--u)) 0 calc(6 * var(--u)); }
+
+.mood-card {
+  display: flex;
+  align-items: center;
+  gap: calc(14 * var(--u));
+  width: calc(100% - 37 * var(--u));
+  margin: calc(6 * var(--u)) calc(18.5 * var(--u)) calc(6 * var(--u));
+  padding: calc(12 * var(--u)) calc(12 * var(--u)) calc(12 * var(--u)) calc(14 * var(--u));
+  border-radius: calc(30 * var(--u));
+  background: #f8f9fd;
+  text-align: left;
+  box-shadow:
+    0 calc(12 * var(--u)) calc(24 * var(--u)) rgba(var(--shadow), .13),
+    0 calc(2 * var(--u)) calc(5 * var(--u)) rgba(var(--shadow), .06),
+    inset 0 1px 0 #fff;
+  transition: transform .15s ease;
+}
+.mood-card[hidden] { display: none; }
+.mood-card:active { transform: scale(.985); }
+.mood-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(46 * var(--u));
+  height: calc(46 * var(--u));
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow:
+    inset calc(4 * var(--u)) calc(4 * var(--u)) calc(9 * var(--u)) rgba(var(--shadow), .14),
+    inset calc(-4 * var(--u)) calc(-4 * var(--u)) calc(9 * var(--u)) #fff;
+}
+.mood-ic svg {
+  width: calc(22 * var(--u));
+  height: calc(22 * var(--u));
+  fill: none;
+  stroke: #121316;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.mood-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mood-k { font-size: calc(12 * var(--u)); line-height: calc(16 * var(--u)); color: var(--muted); }
+.mood-l {
+  font-size: calc(17 * var(--u));
+  line-height: calc(22 * var(--u));
+  font-weight: 700;
+  letter-spacing: -.025em;
+  color: #121316;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mood-s {
+  font-size: calc(13 * var(--u));
+  line-height: calc(18 * var(--u));
+  color: #9a9da4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mood-play { flex: none; height: calc(38 * var(--u)); padding: 0 calc(18 * var(--u)); pointer-events: none; }

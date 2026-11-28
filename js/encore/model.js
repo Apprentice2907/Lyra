@@ -1,7 +1,7 @@
 /* Encore model: scores "how much will this listener want song c next, right
    now?" and learns from every play.
 
-   - featurize(state, cand) → x: 43 interpretable features about the
+   - featurize(state, cand) → x: 45 interpretable features about the
      candidate, the song before it, the moment, the session and the listener.
    - Bayesian linear regression on the reward with Thompson sampling
      (Agrawal & Goyal 2013; Chapelle & Li 2011): one draw of the weights per
@@ -72,14 +72,21 @@
     ['srcAlbum',         0,     null],
     ['srcTaste',         0,     null],
     ['srcFamiliar',      0,     null],
-    ['srcContext',       0,     null]
+    ['srcContext',       0,     null],
+    // the mood reader (mood.js): Claude's pick for the mood of this session.
+    // moodFit = its order × confidence; the model learns how much to trust it.
+    // The prior is strong on purpose: after two fired-up film anthems, "same
+    // soundtrack" (a romantic duet from that film) must not beat a fired-up
+    // anthem from another film. Skips teach it otherwise for this listener.
+    ['srcMood',          0.1,   null],
+    ['moodFit',          0.9,   'Fits your {m} mood']
   ];
   var D = FEATURES.length;
   var IDX = {};
   FEATURES.forEach(function (f, i) { IDX[f[0]] = i; });
   // typical values between two random catalogue songs (see featurize)
   var TYP = { tempo: 0.49, energy: 0.49, key: 0.58, valence: 0.49, timbre: 0.62, sound: 0.49, dE: 0.2, dV: 0.2, intro: 15 };
-  var SOURCES = { artist: 'srcArtist', album: 'srcAlbum', taste: 'srcTaste', familiar: 'srcFamiliar', context: 'srcContext' };
+  var SOURCES = { artist: 'srcArtist', album: 'srcAlbum', taste: 'srcTaste', familiar: 'srcFamiliar', context: 'srcContext', mood: 'srcMood' };
 
   /* ───────────── features ─────────────
      state: { ctx, prof, cur, curFeat, session, liked(id), inPlaylist(id), mode }
@@ -164,6 +171,8 @@
     x[IDX.userChosen] = cand.chosen || 0;
     var s = SOURCES[cand.src];
     if (s) x[IDX[s]] = 1;
+    // set on any candidate that matches a mood pick, whichever source found it
+    x[IDX.moodFit] = cand.mood ? clamp(cand.mood.score || 0, 0, 1) : 0;
     return x;
   }
 
@@ -199,6 +208,30 @@
       lambda: lam, gamma: opts.gamma || 0.997, explore: opts.explore == null ? 0.25 : opts.explore, noise: opts.noise || 1,
       A: A, b: b, n: 0
     };
+  }
+
+  /* A stored model from before features were added at the end keeps what it
+     learned: its rows and columns are copied, and each new feature starts
+     at its prior (λ on the diagonal, λ·μ0 in b). Any other change of the
+     feature list is not an upgrade, and valid() then rejects the model. */
+  function upgrade(m) {
+    if (!m || m.v !== VERSION || !m.names || !m.A || !m.b) return m;
+    var names = FEATURES.map(function (f) { return f[0]; }), od = m.d, i, j;
+    if (!(od < D) || m.names.length !== od || m.A.length !== od * od || m.b.length !== od) return m;
+    for (i = 0; i < od; i++) if (m.names[i] !== names[i]) return m;
+    var lam = m.lambda || 8, mu0 = prior(), A = new Array(D * D).fill(0), b = new Array(D).fill(0);
+    for (i = 0; i < od; i++) {
+      for (j = 0; j < od; j++) A[i * D + j] = m.A[i * od + j];
+      b[i] = m.b[i];
+    }
+    for (i = od; i < D; i++) { A[i * D + i] = lam; b[i] = lam * mu0[i]; }
+    var out = {};
+    for (var k in m) if (Object.prototype.hasOwnProperty.call(m, k) && k !== '_chol') out[k] = m[k];
+    out.d = D;
+    out.names = names;
+    out.A = A;
+    out.b = b;
+    return out;
   }
 
   // a stored model whose feature list no longer matches starts again from the prior
@@ -310,8 +343,9 @@
     var t = item.cand.t, artist = String(t.artist || '').split(/\s*,\s*/)[0];
     var lang = t.language ? t.language.charAt(0).toUpperCase() + t.language.slice(1) : '';
     var blockName = P.BLOCKS[ctx ? ctx.block : 2];
+    var moodName = item.cand.mood && item.cand.mood.label ? item.cand.mood.label : 'current';
     var reasons = contrib.slice(0, 3).map(function (k) {
-      return k.tpl.replace('{a}', artist).replace('{l}', lang).replace('{b}', blockName);
+      return k.tpl.replace('{a}', artist).replace('{l}', lang).replace('{b}', blockName).replace('{m}', moodName);
     });
     if (exploring) reasons.unshift('Trying something new for you');
     return reasons;
@@ -332,7 +366,7 @@
 
   return {
     VERSION: VERSION, D: D, FEATURES: FEATURES, IDX: IDX,
-    featurize: featurize, create: create, valid: valid, update: update, mean: mean, sample: sample,
+    featurize: featurize, create: create, valid: valid, upgrade: upgrade, update: update, mean: mean, sample: sample,
     rank: rank, explain: explain, weights: weights, serialize: serialize, prior: prior, dot: dot
   };
 });

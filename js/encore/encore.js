@@ -3,10 +3,12 @@
    Loop for each song that starts:
    1. signals.js opens a play record; we compute its feature vector x from
       the state at that moment (previous song, session, time, profile).
-   2. ~2.5 s in, we gather candidates from six sources (this artist, this
+   2. ~2.5 s in, we gather candidates from seven sources (this artist, this
       album, your top artists, your familiar songs, a playlist that fits the
-      moment, a popular pool), filter them, and rank them with one Thompson
-      draw of the model (model.js). The best becomes "Up next".
+      moment, a popular pool, and Claude's picks for the mood of this session
+      from mood.js), filter them, and rank them with one Thompson draw of the
+      model (model.js). The best becomes "Up next". A mood read that arrives
+      later joins the same decision and re-ranks with the same draw.
    3. The shortlist's audio is analysed in the background (features.js);
       each result re-ranks with the same draw, so the pick only changes for
       a reason (new information), never by chance.
@@ -65,9 +67,10 @@
 
     var prof = readJSON(KEYS.profile, null);
     this.prof = prof && prof.v === P.VERSION ? prof : P.create(now);
-    var model = readJSON(KEYS.model, null);
+    var model = M.upgrade(readJSON(KEYS.model, null));     // keeps what it learned when features are added
     this.model = M.valid(model) ? model : M.create();
     this.settings = readJSON(KEYS.settings, null) || { smart: true, mode: 'auto' };
+    if (this.settings.ai == null) this.settings.ai = true;   // the mood reader
 
     this.history = [];          // tracks heard this session, oldest first
     this.forward = [];          // tracks we stepped back from
@@ -85,6 +88,12 @@
       onUnplayable: function (t) { if (t) self.unplayable[t.id] = Date.now(); }
     });
     this._restoreSession();
+
+    // the mood reader: Claude reads the mood of this session through /api/mood
+    var MD = window.EncoreMood;
+    this.moodReader = MD ? new MD.Reader({ api: this.api, endpoint: this.cfg.moodEndpoint }) : null;
+    var ss = this.signals.session();
+    this.mood = this.moodReader && ss ? this.moodReader.restore(ss.id) : null;
 
     F.onReady(function (id) { self._onFeatures(id); });
     this.saved.on(function () { self._emit('library'); });
@@ -105,7 +114,8 @@
   Encore.prototype.setSetting = function (k, v) {
     this.settings[k] = v;
     writeJSON(KEYS.settings, this.settings);
-    if (k === 'mode' && this.decision) this._rerank();
+    if (k === 'ai' && !v && this.decision) this.decision.cands = this.decision.cands.filter(function (c) { return c.src !== 'mood'; });
+    if ((k === 'mode' || k === 'ai') && this.decision) this._rerank();
     this._emit('settings');
   };
 
@@ -148,6 +158,7 @@
     var state = this._state(prev, prev ? F.describe(prev.id) : null, rec.ctx.t);
     var src = this.up && this.up.t.id === t.id ? this.up.item.cand.src : null;
     var cand = { t: t, feat: F.describe(t.id), src: src, chosen: rec.how === 'pick' ? 1 : 0 };
+    this._annotate([cand]);                                  // did Claude suggest it for this mood?
     rec.x = Array.prototype.map.call(M.featurize(state, cand), round4);
     rec._snap = { state: state, cand: cand };              // to refresh x if audio arrives before the end
 
@@ -263,6 +274,9 @@
     function tag(src) { return function (list) { return (list || []).map(function (t) { return { t: t, src: src }; }); }; }
     function job(p) { jobs.push(withTimeout(p, 8000).catch(function () { return []; })); }
 
+    // first, so a song Claude picked keeps that source when another source also finds it
+    jobs.push(Promise.resolve(this._moodCands()));
+
     var curArtists = cur ? P.songArtists(cur) : [];
     if (cur && cur.artistIds && cur.artistIds[0]) {
       var aid = cur.artistIds[0];
@@ -317,14 +331,101 @@
     return out.filter(function (c) { per[c.src] = (per[c.src] || 0) + 1; return per[c.src] <= 12 || c.src === 'familiar'; }).slice(0, MAX_CANDS);
   };
 
+  /* ───────────── the mood reader ───────────── */
+
+  var MOOD_FRESH = 45 * MIN;
+
+  Encore.prototype._freshMood = function () {
+    var m = this.mood;
+    return m && this.settings.ai !== false && m.tracks && Date.now() - m.at <= MOOD_FRESH ? m : null;
+  };
+
+  Encore.prototype._moodCands = function () {
+    var m = this._freshMood();
+    return m ? m.tracks.map(function (x) { return { t: x.t, src: 'mood' }; }) : [];
+  };
+
+  // mark every candidate that is one of Claude's picks (by id, or the same song in another version)
+  Encore.prototype._annotate = function (cands) {
+    var m = this._freshMood(), map = {};
+    if (m) m.tracks.forEach(function (x) {
+      map[x.t.id] = x;
+      var k = 'k:' + P.titleKey(x.t.title);
+      if (!map[k]) map[k] = x;
+    });
+    cands.forEach(function (c) {
+      var hit = m && (map[c.t.id] || map['k:' + P.titleKey(c.t.title)]);
+      c.mood = hit ? { score: hit.score, label: m.label, why: hit.why } : null;
+    });
+  };
+
+  Encore.prototype._maybeMood = function (cur) {
+    var R = this.moodReader, MD = window.EncoreMood, self = this;
+    if (!R || !MD || this.settings.ai === false || !cur || cur.music) return;
+    var sess = this.signals.session();
+    if (!sess) return;
+    var log = this.signals.log(), finished = MD.sessionPlays(log, sess.id).length;
+    var skips = this.session.skips, streak = 0;
+    for (var i = skips.length - 1; i >= 0 && skips[i]; i--) streak++;
+    var last = this.mood && this.mood.sess === sess.id ? { at: this.mood.at, n: this.mood.n } : null;
+    var why = MD.shouldRead({ finished: finished, playing: true, now: Date.now(), last: last, skipStreak: streak, readsToday: R.readsToday() });
+    if (!why) return;
+    var open = this.signals.current();
+    var payload = MD.buildPayload({
+      log: log, sess: sess.id, current: { track: cur, heard: open ? open.heard : 0 }, now: Date.now(), prof: this.prof,
+      isLiked: function (id) { return self.saved.has(id); }
+    });
+    R.read(payload, { sess: sess.id, n: finished, why: why }).then(function (mood) {
+      if (mood) self._onMood(mood); else self._emit('mood');
+    });
+    this._emit('mood');                                       // 'reading…' for the panel
+  };
+
+  // a fresh read joins the decision already made for this song
+  Encore.prototype._onMood = function (mood) {
+    this.mood = mood;
+    var d = this.decision;
+    if (d && d.gen === this.gen) {
+      d.cands = this._filter(this._moodCands().concat(d.cands), d.cur);
+      this._rerank();
+      d.list.slice(0, SHORTLIST).forEach(function (it, i) { F.request(it.cand.t, 5 - i * 0.1); });
+    }
+    this._emit('mood');
+  };
+
+  Encore.prototype.moodState = function () {
+    var R = this.moodReader;
+    return {
+      on: this.settings.ai !== false,
+      state: R ? R.state : 'unavailable',
+      reason: R ? R.reason : 'The mood reader is not loaded.',
+      mood: this._freshMood()
+    };
+  };
+
+  // the best of Claude's picks for this mood (by fit, so a stand-in version
+  // comes after an exact match) that hasn't played in this session
+  Encore.prototype.moodTop = function () {
+    var m = this._freshMood(), ids = this.session.ids, cur = this.engine.track;
+    if (!m) return null;
+    var best = null;
+    m.tracks.forEach(function (x) {
+      if (ids.indexOf(x.t.id) >= 0 || (cur && x.t.id === cur.id)) return;
+      if (!best || (x.score || 0) > (best.score || 0)) best = x;
+    });
+    return best ? best.t : null;
+  };
+
   /* ───────────── deciding ───────────── */
 
   Encore.prototype._build = function (gen) {
     var self = this, cur = this.engine.track;
     if (!cur || cur.music) return;
+    this._maybeMood(cur);
     this._sources(cur).then(function (cands) {
       if (gen !== self.gen || !cands.length) return;
       cands.forEach(function (c) { c.feat = F.describe(c.t.id); });
+      self._annotate(cands);
       var res = M.rank(self.model, self._state(cur, F.describe(cur.id)), cands, { margin: MARGIN });
       self.decision = { gen: gen, w: res.w, cands: cands, list: res.list, mu: res.mu, cur: cur };
       self._setUp(res);
@@ -338,6 +439,7 @@
     if (!d || d.gen !== this.gen) return;
     var cur = d.cur;
     d.cands.forEach(function (c) { c.feat = F.describe(c.t.id); c.x = null; });
+    this._annotate(d.cands);
     var res = M.rank(this.model, this._state(cur, F.describe(cur.id)), d.cands, { w: d.w, margin: MARGIN });
     d.list = res.list;
     d.mu = res.mu;
@@ -444,6 +546,7 @@
     return this._sources(null).then(function (cands) {
       if (cands.length < 8) throw new Error('too few candidates');
       cands.forEach(function (c) { c.feat = F.describe(c.t.id); });
+      self._annotate(cands);
       var res = M.rank(self.model, self._state(null, null), cands, { draws: 0, margin: 0.25 });
       var per = {}, out = [];
       res.list.forEach(function (it) {
@@ -460,7 +563,7 @@
       exported: new Date().toISOString(), version: { profile: P.VERSION, model: M.VERSION, dsp: DSP.VERSION },
       features: M.FEATURES.map(function (f) { return f[0]; }),
       plays: this.signals.log(), profile: this.prof, model: { weights: M.weights(this.model), n: this.model.n },
-      audio: F.all()
+      audio: F.all(), moods: this.moodReader ? this.moodReader.history : []
     };
   };
 
@@ -471,6 +574,8 @@
     this.forward = [];
     this.session = { ids: [], artists: [], skips: [], valence: null, energy: null, titles: [] };
     this.signals.clear();
+    if (this.moodReader) this.moodReader.clear();
+    this.mood = null;
     localStorage.removeItem(KEYS.profile);
     localStorage.removeItem(KEYS.model);
     this.up = null;

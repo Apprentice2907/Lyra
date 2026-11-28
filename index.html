@@ -23,6 +23,17 @@
     <section class="page tabpage lib home" id="home" aria-label="Home">
       <div class="scroll" id="home-scroll">
         <p class="lib-note" id="home-note" hidden></p>
+        <button class="mood-card" id="mood-card" type="button" hidden>
+          <span class="mood-ic" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 12h2.5M8.5 7.5v9M12.5 4.5v15M16.5 8.5v7M20 12h-1.5"/></svg>
+          </span>
+          <span class="mood-meta">
+            <span class="mood-k">Your mood right now</span>
+            <span class="mood-l" id="mood-label"></span>
+            <span class="mood-s" id="mood-sub"></span>
+          </span>
+          <span class="chip-btn is-primary mood-play" aria-hidden="true">Play</span>
+        </button>
         <div id="home-sections"></div>
       </div>
       <header class="topbar">
@@ -221,6 +232,7 @@
   <script src="js/encore/model.js"></script>
   <script src="js/encore/features.js"></script>
   <script src="js/encore/signals.js"></script>
+  <script src="js/encore/mood.js"></script>
   <script src="js/encore/encore.js"></script>
   <script src="js/encore/ui.js"></script>
   <script src="js/pages.js"></script>

@@ -973,9 +973,37 @@
     encore.note('next', 'encore');
     engine.load(t, true);
   };
+  // the mood Claude read for this session: play more of it (Encore keeps going after)
+  ctx.playMood = function () {
+    var t = encore && encore.moodTop();
+    if (!t) return;
+    queue = [t];
+    queueSource = 'encore';
+    userPlayed = true;
+    encore.note('pick', 'encore');
+    engine.load(t, true);
+    openPlaying();
+  };
   var ui = window.VinylPages.init(ctx);
   window.VinylPlaylists.init(ctx, ui);
   if (encore && window.EncoreUI) window.EncoreUI.init(ctx, encore);
+
+  var moodCard = $('mood-card');
+  function renderMoodCard() {
+    var ms = encore && encore.moodState ? encore.moodState() : null;
+    var m = ms && ms.on ? ms.mood : null;
+    var show = !!(m && encore.moodTop());
+    moodCard.hidden = !show;
+    if (!show) return;
+    $('mood-label').textContent = m.label.charAt(0).toUpperCase() + m.label.slice(1);
+    $('mood-sub').textContent = [m.energy + ' energy', m.language, m.scene].filter(Boolean).join(' \u00b7 ');
+    moodCard.setAttribute('aria-label', 'Your mood right now: ' + m.label + '. Play songs for it');
+  }
+  moodCard.addEventListener('click', ctx.playMood);
+  if (encore) {
+    encore.on(function (kind) { if (kind === 'mood' || kind === 'settings' || kind === 'reset' || kind === 'up') renderMoodCard(); });
+    renderMoodCard();
+  }
 
   if (window.ResizeObserver) new ResizeObserver(layout).observe(device);
   window.addEventListener('resize', layout);

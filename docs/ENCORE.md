@@ -1,6 +1,6 @@
 # Encore — the next-song recommender inside LYRA
 
-Encore picks the song that plays after the one you're hearing, and gets better at it with every song. Everything runs in the browser, on your device. There is no server and no account, and no listening data leaves the phone unless you press **Export data**.
+Encore picks the song that plays after the one you're hearing, and gets better at it with every song. Its learning runs in the browser, on your device: no account, and the play log, profile and model never leave the phone unless you press **Export data**. The one exception is the optional **mood reader** ([docs/MOOD.md](MOOD.md)), which sends the song names of the current session and how you listened to LYRA's server function so Claude can read the mood. It can be switched off in the Encore panel.
 
 > **In one line:** an on-device contextual bandit (Bayesian linear Thompson sampling with forgetting and safe exploration). It learns from fine-grained implicit feedback: skip timing, loops, scrubbing, pauses, likes and time of day. It hears every song through in-browser audio analysis (tempo, key, energy, drums, mood).
 
@@ -21,7 +21,7 @@ flowchart LR
 ```
 
 1. **A song starts.** `signals.js` opens a play record. `encore.js` computes the song's feature vector *x* from that moment (previous song, session, time of day, your profile) and queues the song for audio analysis.
-2. **About 2.5 s in**, Encore gathers about 40–90 candidates from six sources and filters them. It ranks them with one random draw from the model's posterior. The winner becomes **Up next**, shown under the artist with its reasons.
+2. **About 2.5 s in**, Encore gathers about 40–90 candidates from seven sources and filters them. It ranks them with one random draw from the model's posterior. The winner becomes **Up next**, shown under the artist with its reasons.
 3. **In the background**, the top 10 candidates are analysed (about 440 KB each). Each finished analysis re-ranks with the *same* random draw, so the pick only changes when there's new information, never by chance.
 4. **The song ends** (finished, skipped, back, picked another, paused for 20 min, or the app closed). The record becomes a reward, the profile updates, and the model updates with (*x*, reward). The very next decision already uses what was learned.
 
@@ -105,7 +105,7 @@ All statistics fade with a 45-day half-life, so the profile follows you when you
 
 ## 6. The model (`model.js`)
 
-- **43 interpretable features** of (you, now, the previous song, the candidate). They cover familiarity, artist, language, era, popularity and novelty; audio transitions (tempo, energy, key, mood and timbre gaps, signed steps, smooth flow); fit to your time-of-day taste; a "3 AM" calm prior (Park et al. 2019); session mood; mood lift (learned, or your setting); intro cost; and skip streaks.
+- **45 interpretable features** of (you, now, the previous song, the candidate). They cover familiarity, artist, language, era, popularity and novelty; audio transitions (tempo, energy, key, mood and timbre gaps, signed steps, smooth flow); fit to your time-of-day taste; a "3 AM" calm prior (Park et al. 2019); session mood; mood lift (learned, or your setting); intro cost; and skip streaks.
 - **Bayesian linear regression with Thompson sampling.** Each decision makes one draw from the posterior, so uncertain features get tried and known ones exploited.
 - **Research priors (λ = 8):** sensible picks on day one. The data overrules the prior wherever they disagree.
 - **Forgetting** (γ = 0.997 per update, pulled back toward the prior): it follows a listener who changes, and the precision matrix stays well-conditioned forever.
@@ -125,6 +125,7 @@ All statistics fade with a 45-day half-life, so the profile follows you when you
 | familiar | Liked songs, playlist songs and songs you play through (up to 20) |
 | context | A playlist that fits the moment: your language + time of day + session mood ("hindi late night songs", "punjabi party songs", …) |
 | explore | A popular pool from the app's configured playlists |
+| mood | Claude's 10 songs for the mood of this session, found on JioSaavn ([docs/MOOD.md](MOOD.md)); any candidate matching one also gets `moodFit` |
 
 **Filters:** nothing from the last 20 songs of the session, no other version of the same song ("Ishq (Lofi)" counts as "Ishq"), nothing fast-skipped twice in the last week unless you like it, and nothing that failed to play in the last day. At most 12 songs come from one source. API results are cached (30 min to 6 h; failures for 20 min).
 
@@ -141,7 +142,7 @@ All statistics fade with a 45-day half-life, so the profile follows you when you
 
 ## 9. Verification
 
-`node --test tests/` runs **42 tests**:
+`node --test tests/` runs **54 tests** (the mood reader's 12 are listed in [docs/MOOD.md](MOOD.md)):
 
 - **DSP (18):** FFT against a naive DFT; tempo on click tracks at 78–174 BPM; key on I–IV–V–I and i–iv–V–i in all 24 keys; drums vs pads; intro and hook detection; resampling; descriptor ordering.
 - **Reward / profile / model (14):** song-version keys; the reward table (including replays you leave at once and scrubbing to the end); skip calibration; time-of-day taste; mood-regulation contrast; half-life fading; pruning; feature ranges; Thompson sampling exploring then settling; forgetting following a change of taste; propensities; stale-model rejection.
@@ -155,12 +156,14 @@ All statistics fade with a 45-day half-life, so the profile follows you when you
 | random | 48.2% | 49.5% | 53.3% | 50.3% | 22.4% |
 | most popular | 40.2% | 39.7% | 38.9% | 38.2% | 29.3% |
 | same artist | 48.6% | 48.3% | 46.0% | 46.2% | 25.2% |
-| Encore, frozen weights (profile still learns) | 65.7% | 72.5% | 74.2% | 74.6% | 9.2% |
-| **Encore** | **70.9%** | **75.7%** | **76.8%** | **78.7%** | **8.7%** |
+| Encore, frozen weights (profile still learns) | 68.0% | 72.7% | 73.2% | 74.3% | 10.5% |
+| **Encore** | **70.3%** | **77.1%** | **77.8%** | **78.9%** | **8.1%** |
+
+(Re-run after the mood reader's two features were added. The simulator has no mood reader, so those features stay at zero; the numbers moved only because each Thompson draw now takes two more random numbers, which changes the random path. Before: Encore 70.9 / 75.7 / 76.8 / 78.7%, frozen 65.7 / 72.5 / 74.2 / 74.6%.)
 
 The profile also names each persona's mood style correctly in all 5 seeds: the night owl "stays in the mood"; the runner reads as a lifter in at least 4 of 5 seeds.
 
-**Honest scope:** the simulator shares the model's assumptions (time-of-day taste, mood regulation, smooth transitions, familiarity). So these numbers show the machinery *can* learn those patterns from implicit feedback, not that real people behave this way. They also show where the gain comes from: most of it is the calibrated profile plus research priors, and weight learning adds about 4 points by week 4.
+**Honest scope:** the simulator shares the model's assumptions (time-of-day taste, mood regulation, smooth transitions, familiarity). So these numbers show the machinery *can* learn those patterns from implicit feedback, not that real people behave this way. They also show where the gain comes from: most of it is the calibrated profile plus research priors, and weight learning adds about 4–5 points by week 4.
 
 **Live app (tested in the browser):** the pick shown is the song that plays; an 8 s skip scores −1 with the full record logged (43-d *x*, propensity, source); a Previous double-tap goes back without a fake loop and Next steps forward again; *Not this one* updates the model and re-picks; Explore switches to Encore; the layout holds at 375 × 812.
 
@@ -179,7 +182,7 @@ Bugs the live test found and fixed:
 - **Audio descriptors are heuristics, not a trained model.** Valence from audio alone is the hardest part of music emotion recognition (r ≈ 0.4–0.5 with human ratings at best).
 - **No instrument tags yet.** Guitar, piano and strings need a trained tagger (CNN). Drums are covered by the percussive share and the kick rate.
 - **Key detection is profile-based** (0.62 MIREX-weighted agreement with librosa).
-- **Learning is per device.** There's no learning across users (no server, by design for now).
+- **Learning is per device.** There's no learning across users (no shared server state, by design for now). The mood reader's server function keeps nothing between requests.
 - **The synthetic results are not real-world results** (see above).
 
 ## 11. Next research steps (from the plan)

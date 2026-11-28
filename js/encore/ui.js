@@ -1,12 +1,19 @@
 /* Encore in the interface:
    - an "Up next" line under the artist on Now Playing (tap → the panel)
-   - the Encore panel (a bottom sheet): why this song, the mood setting,
+   - the Encore panel (a bottom sheet): why this song, the mood Claude read
+     for this session (with an on/off switch), the after-a-sad-song setting,
      what Encore has learned about you, how the last song was scored, how
      this song sounds, and the controls (smart next, export, reset). */
 (function () {
   'use strict';
 
   var P = window.EncoreProfile;
+
+  function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function ago(t) {
+    var m = Math.round((Date.now() - t) / 60e3);
+    return m < 1 ? 'just now' : m === 1 ? '1 min ago' : m + ' min ago';
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -49,7 +56,7 @@
 
     encore.on(function (kind) {
       render();
-      if (panelOpen && (kind === 'up' || kind === 'learned' || kind === 'settings')) refreshPanel();
+      if (panelOpen && (kind === 'up' || kind === 'learned' || kind === 'settings' || kind === 'mood')) refreshPanel();
     });
     engine.on('track', render);
     render();
@@ -98,7 +105,32 @@
         html += section('Up next', '<p class="enc-p">Encore is choosing from songs that fit this moment…</p>');
       }
 
-      // 2. mood setting
+      // 2. the mood of this session, read by Claude (mood.js → /api/mood)
+      var ms = encore.moodState ? encore.moodState() : null;
+      if (ms) {
+        var mh = '';
+        if (!ms.on) {
+          mh = '<p class="enc-p">Off. Encore picks from how you listen and how songs sound.</p>';
+        } else if (ms.mood) {
+          var m = ms.mood, bits = [m.energy + ' energy', m.language, m.era, m.scene].filter(Boolean);
+          mh = '<p class="enc-mood">' + esc(cap(m.label)) + '</p>' +
+            '<p class="enc-p enc-small">' + esc(bits.join(' \u00b7 ')) + '</p>' +
+            (m.why ? '<p class="enc-p enc-mood-why">' + esc(m.why) + '</p>' : '') +
+            '<p class="enc-p enc-small">' + (/^claude/.test(m.model || 'claude') ? 'Read by Claude ' : 'Read by the offline test stand-in (not Claude) ') +
+            ago(m.at) + ' \u00b7 ' + Math.round((m.confidence || 0) * 100) + '% sure \u00b7 ' +
+            m.found + ' of ' + m.picks + ' suggestions found on JioSaavn</p>';
+        } else if (ms.state === 'reading') {
+          mh = '<p class="enc-p">Reading the mood of this session\u2026</p>';
+        } else if (ms.state === 'unavailable' || ms.state === 'error') {
+          mh = '<p class="enc-p enc-small">' + esc(ms.reason) + '</p>';
+        } else {
+          mh = '<p class="enc-p enc-small">From your second song, Claude reads the mood of this session and suggests songs that fit it. Encore learns how much to trust them.</p>';
+        }
+        mh += '<div class="enc-row"><button class="chip-btn" type="button" data-act="ai" aria-pressed="' + ms.on + '">Mood reader: ' + (ms.on ? 'On' : 'Off') + '</button></div>';
+        html += section('Mood right now', mh);
+      }
+
+      // 3. mood setting
       var mode = encore.settings.mode;
       html += section('After a sad song',
         '<div class="enc-seg" role="radiogroup" aria-label="After a sad song">' +
@@ -130,8 +162,9 @@
 
       // 6. the numbers and the controls
       var s = encore.stats();
-      html += '<p class="enc-p enc-small enc-foot">Learned from ' + s.plays + ' play' + (s.plays === 1 ? '' : 's') + ' · ' + s.analysed +
-        ' songs analysed. Everything stays on this device.</p>' +
+      html += '<p class="enc-p enc-small enc-foot">Learned from ' + s.plays + ' play' + (s.plays === 1 ? '' : 's') + ' \u00b7 ' + s.analysed +
+        ' songs analysed. What Encore learns stays on this device' +
+        (ms && ms.on ? '; the mood reader sends the song names of this session and how you listened to LYRA\u2019s server, which asks Claude.' : '.') + '</p>' +
         '<div class="enc-row enc-ctrl">' +
           '<button class="chip-btn" type="button" data-act="smart" aria-pressed="' + encore.settings.smart + '">Smart next: ' + (encore.settings.smart ? 'On' : 'Off') + '</button>' +
           '<button class="chip-btn" type="button" data-act="export">Export data</button>' +
@@ -158,6 +191,8 @@
         if (ctx.closeSheet) ctx.closeSheet();
       } else if (act === 'not') {
         encore.notThis();
+      } else if (act === 'ai') {
+        encore.setSetting('ai', !encore.settings.ai);
       } else if (act === 'smart') {
         encore.setSetting('smart', !encore.settings.smart);
       } else if (act === 'export') {
