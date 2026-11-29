@@ -13,16 +13,20 @@
       each result re-ranks with the same draw, so the pick only changes for
       a reason (new information), never by chance.
    4. When the play ends: reward (profile.js) → profile update → model
-      update with x. The next decision already uses what was learned.
+      update with x (history.js learn()). The next decision already uses
+      what was learned. The play is then kept for good in the archive
+      (archive.js, IndexedDB), with every song's sound analysis.
 
    Encore.init(ctx) → api used by app.js and ui.js:
      note(reason, src)  peek()  next()  previous()  notThis()
-     settings  insights()  why()  forNow(n)  on(fn)  exportData()  reset() */
+     settings  insights()  why()  forNow(n)  on(fn)  exportData()  reset()
+     exportAll() → Promise (the full history)   importData(json) → Promise */
 (function () {
   'use strict';
 
   var P = window.EncoreProfile, M = window.EncoreModel, F = window.EncoreFeatures, DSP = window.EncoreDSP;
-  var KEYS = { profile: 'encore.profile.v1', model: 'encore.model.v1', settings: 'encore.settings.v1' };
+  var H = window.EncoreHistory, AR = window.EncoreArchive;
+  var KEYS = { profile: 'encore.profile.v1', model: 'encore.model.v1', settings: 'encore.settings.v1', archived: 'encore.archived.v1' };
   var BUILD_DELAY = 2500, SHORTLIST = 10, MAX_CANDS = 90;
   // safe exploration: a pick is never more than this below the best expected reward
   // (0.1 gave the best first and fourth week on the simulator)
@@ -81,13 +85,19 @@
     this.unplayable = {};
     this.lastLearn = null;
 
+    // the full history: every play and every song's sound, for good (IndexedDB)
+    this.archive = null;
+    try { this.archive = AR && H && typeof indexedDB !== 'undefined' ? AR.create() : null; } catch (e) { this.archive = null; }
+
     this.signals = new window.EncoreSignals(this.engine, {
       saved: this.saved,
       onStart: function (rec, t) { self._onStart(rec, t); },
       onEnd: function (rec, live) { self._onEnd(rec, live); },
+      onSaved: function (rec) { self._keep([rec]); },
       onUnplayable: function (t) { if (t) self.unplayable[t.id] = Date.now(); }
     });
     this._restoreSession();
+    this._openArchive();
 
     // the mood reader: Claude reads the mood of this session through /api/mood
     var MD = window.EncoreMood;
@@ -95,9 +105,41 @@
     var ss = this.signals.session();
     this.mood = this.moodReader && ss ? this.moodReader.restore(ss.id) : null;
 
-    F.onReady(function (id) { self._onFeatures(id); });
+    F.onReady(function (id) {
+      self._onFeatures(id);
+      var raw = F.get(id);
+      if (self.archive && raw) { var one = {}; one[id] = [Date.now(), raw]; self.archive.addAudio(one).catch(function () { /* kept next time */ }); }
+    });
     this.saved.on(function () { self._emit('library'); });
   }
+
+  /* ───────────── the full history ───────────── */
+
+  // the first time: copy the recent log and the sound cache into the archive
+  Encore.prototype._openArchive = function () {
+    var self = this, A = this.archive;
+    if (!A) return;
+    var first = readJSON(KEYS.archived, false) ? Promise.resolve() :
+      A.addPlays(this.signals.log()).then(function () { return A.addAudio(F.all()); }).then(function () { writeJSON(KEYS.archived, true); });
+    first.then(function () { return A.count(); }).then(function () { self._emit('archive'); }, function (e) {
+      if (window.console) console.warn('[encore] no full history in this browser:', e && e.message);
+      self.archive = null;
+      self._emit('archive');
+    });
+  };
+
+  Encore.prototype._keep = function (recs) {
+    var self = this, A = this.archive;
+    if (!A) return;
+    A.addPlays(recs).then(function () {
+      self._emit('archive');
+      // ask the browser not to clear the history when space runs low (no prompt in Chrome)
+      if (!self._persistAsked && navigator.storage && navigator.storage.persist) {
+        self._persistAsked = true;
+        navigator.storage.persisted().then(function (p) { return p || navigator.storage.persist(); }).catch(function () { /* best effort */ });
+      }
+    }, function (e) { if (window.console) console.warn('[encore] could not keep a play:', e && e.message); });
+  };
 
   Encore.prototype.on = function (fn) { this.subs.push(fn); };
   Encore.prototype._emit = function (kind) { for (var i = 0; i < this.subs.length; i++) this.subs[i](kind, this); };
@@ -195,30 +237,22 @@
 
   Encore.prototype._onEnd = function (rec, live) {
     if (rec.demo || !rec.tid) return;
-    var rw = P.reward(rec, this.prof);
-    rec.reward = rw.r;
-    if (rw.neutral) { this.unplayable[rec.tid] = Date.now(); return; }
     var feat = F.describe(rec.tid);
     var prevId = this.session.ids.length > 1 ? this.session.ids[this.session.ids.length - 2] : null;
     var prevFeat = prevId && prevId !== rec.tid ? F.describe(prevId) : null;
     var t = live && live._t ? live._t : (this.prof.songs[rec.tid] && this.prof.songs[rec.tid].m);
-    P.update(this.prof, rec, rw, feat, prevFeat, t && t.src ? slim(t) : null);
 
-    // what the model saw when the song started, refreshed with any audio analysed since
-    var x = rec.x;
+    // what the model saw when the song started, refreshed with any audio analysed since;
+    // the record keeps the vector it learned from, so relearning from the history matches
     var snap = live && live._snap;
     if (snap) {
       snap.cand.feat = feat || snap.cand.feat;
       if (snap.state.cur && !snap.state.curFeat) snap.state.curFeat = F.describe(snap.state.cur.id);
-      x = M.featurize(snap.state, snap.cand);
+      rec.x = Array.prototype.map.call(M.featurize(snap.state, snap.cand), round4);
     }
-    if (x && x.length === M.D) {
-      // explicit picks and playlist order are the listener's choice, not ours: learn from them more gently
-      var w = rec.how === 'pick' ? 0.5 : (rec.how === 'auto' && (rec.src === 'playlist' || rec.src === 'saved')) ? 0.7 : 1;
-      M.update(this.model, x, rw.r, w);
-      // artist pacing: how often this listener stays with an artist, and how often Encore just did
-      if (rec.pos > 0 && !rec.replay && (rec.how === 'pick' || rec.how === 'encore')) M.pace(this.model, x[M.IDX.sameArtist] > 0, rec.how === 'pick');
-    }
+    var rw = H.learn(this.prof, this.model, rec, { feat: feat, prevFeat: prevFeat, meta: t && t.src ? slim(t) : null });
+    rec.reward = rw.r;
+    if (rw.neutral) { this.unplayable[rec.tid] = Date.now(); return; }
     this.lastLearn = { title: rec.title, r: rw.r, parts: rw.parts, at: Date.now() };
 
     var ses = this.session;
@@ -537,7 +571,8 @@
   Encore.prototype.insights = function () { return P.insights(this.prof, Date.now()); };
 
   Encore.prototype.stats = function () {
-    return { plays: this.prof.n, analysed: F.count(), updates: this.model.n, sessions: this.prof.sessions.n };
+    return { plays: this.prof.n, analysed: F.count(), updates: this.model.n, sessions: this.prof.sessions.n,
+      kept: this.archive ? this.archive.known() : null };
   };
 
   // the features that moved furthest from the prior: what Encore learned about weighting
@@ -573,7 +608,70 @@
     };
   };
 
+  /* The same file with the full history: every play kept (not only the newest
+     1,200), every song's sound analysis, and the whole model, so another
+     device or address can carry on from it (Import data). */
+  Encore.prototype.exportAll = function () {
+    var out = this.exportData(), A = this.archive;
+    out.model.state = M.serialize(this.model);
+    out.recent = out.plays.length;
+    if (!A) return Promise.resolve(out);
+    return Promise.all([A.plays(), A.audio()]).then(function (r) {
+      out.plays = H.merge(r[0], out.plays);
+      var audio = r[1];
+      Object.keys(out.audio).forEach(function (id) { audio[id] = out.audio[id]; });
+      out.audio = audio;
+      return out;
+    }, function () { return out; });
+  };
+
+  /* Merge an exported file (from another device, the other address, or a
+     backup) into the history, then rebuild what Encore knows from the whole
+     history, oldest play first: the same learning steps as live (history.js),
+     so the brain is the one that would have grown from all of it.
+     Resolves { added, total, learned }. */
+  Encore.prototype.importData = function (data) {
+    var self = this, A = this.archive;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.plays)) return Promise.reject(new Error('This file is not an Encore export.'));
+    if (!A) return Promise.reject(new Error('This browser can’t keep a history (private mode?).'));
+    var songsIn = data.profile && data.profile.songs && typeof data.profile.songs === 'object' ? data.profile.songs : {};
+    var added = 0;
+    return A.addAudio(data.audio && typeof data.audio === 'object' ? data.audio : {})
+      .then(function () { return A.addPlays(self.signals.log()); })
+      .then(function () { return A.addPlays(data.plays); })
+      .then(function (n) { added = n; return Promise.all([A.plays(), A.audio()]); })
+      .then(function (r) {
+        var plays = r[0], audio = r[1], described = {}, mine = self.prof.songs;
+        function featOf(id) {
+          if (id in described) return described[id];
+          var raw = F.get(id) || (audio[id] && audio[id][1]);
+          return (described[id] = raw ? DSP.describe(raw) : null);
+        }
+        function metaOf(id) { var s = mine[id] || songsIn[id]; return s && s.m && s.m.src ? s.m : null; }
+        var out = H.relearn(plays, { featOf: featOf, metaOf: metaOf });
+        self.prof = out.prof;
+        self.model = out.model;
+        self.decision = null;
+        self.prevDecision = null;
+        self.up = null;
+        writeJSON(KEYS.profile, self.prof);
+        writeJSON(KEYS.model, M.serialize(self.model));
+        return A.count().then(function () {
+          self._emit('learned');
+          self._emit('archive');
+          // pick again for the song that is playing, with the rebuilt brain
+          var t = self.engine.track;
+          if (t && !t.music) { var gen = ++self.gen; self._build(gen); }
+          return { added: added, total: plays.length, learned: out.learned };
+        });
+      });
+  };
+
   Encore.prototype.reset = function () {
+    if (this.archive) {
+      var self = this;
+      this.archive.clear().then(function () { self._emit('archive'); }, function () { /* ignore */ });
+    }
     this.prof = P.create(Date.now());
     this.model = M.create();
     this.history = [];

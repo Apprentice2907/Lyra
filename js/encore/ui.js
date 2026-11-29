@@ -3,7 +3,7 @@
    - the Encore panel (a bottom sheet): why this song, the mood Claude read
      for this session (with an on/off switch), the after-a-sad-song setting,
      what Encore has learned about you, how the last song was scored, how
-     this song sounds, and the controls (smart next, export, reset). */
+     this song sounds, and the controls (smart next, export, import, reset). */
 (function () {
   'use strict';
 
@@ -56,7 +56,7 @@
 
     encore.on(function (kind) {
       render();
-      if (panelOpen && (kind === 'up' || kind === 'learned' || kind === 'settings' || kind === 'mood')) refreshPanel();
+      if (panelOpen && (kind === 'up' || kind === 'learned' || kind === 'settings' || kind === 'mood' || kind === 'archive' || kind === 'reset')) refreshPanel();
     });
     engine.on('track', render);
     render();
@@ -162,12 +162,15 @@
 
       // 6. the numbers and the controls
       var s = encore.stats();
+      var kept = s.kept == null ? '' : ' \u00b7 every play kept (' + s.kept.toLocaleString() + ' so far)';
       html += '<p class="enc-p enc-small enc-foot">Learned from ' + s.plays + ' play' + (s.plays === 1 ? '' : 's') + ' \u00b7 ' + s.analysed +
-        ' songs analysed. What Encore learns stays on this device' +
+        ' songs analysed' + kept + '. What Encore learns stays on this device' +
         (ms && ms.on ? '; the mood reader sends the song names of this session and how you listened to LYRA\u2019s server, which asks Claude.' : '.') + '</p>' +
+        (note ? '<p class="enc-p enc-small enc-note" role="status">' + esc(note) + '</p>' : '') +
         '<div class="enc-row enc-ctrl">' +
           '<button class="chip-btn" type="button" data-act="smart" aria-pressed="' + encore.settings.smart + '">Smart next: ' + (encore.settings.smart ? 'On' : 'Off') + '</button>' +
           '<button class="chip-btn" type="button" data-act="export">Export data</button>' +
+          (encore.importData ? '<button class="chip-btn" type="button" data-act="import">Import data</button>' : '') +
           '<button class="chip-btn" type="button" data-act="reset">Reset</button>' +
         '</div>';
       var keep = el.scrollTop;
@@ -178,6 +181,33 @@
     function meter(name, v) {
       var pct = Math.round((v || 0) * 100);
       return '<div class="enc-m"><span class="enc-m-n">' + name + '</span><span class="enc-m-bar"><i style="width:' + pct + '%"></i></span></div>';
+    }
+
+    // a short message under the numbers (export / import results)
+    var note = '';
+    function say(text) { note = text; refreshPanel(); }
+
+    // Import data: an export from another device, the other address, or a backup
+    function pickFile() {
+      var input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'application/json,.json';
+      input.addEventListener('change', function () {
+        var file = input.files && input.files[0];
+        if (!file) return;
+        say('Reading ' + file.name + '…');
+        file.text().then(function (text) {
+          var data;
+          try { data = JSON.parse(text); } catch (e) { throw new Error('This file is not an Encore export.'); }
+          return encore.importData(data);
+        }).then(function (r) {
+          say('Added ' + r.added.toLocaleString() + ' new play' + (r.added === 1 ? '' : 's') + '. Encore relearned from all ' +
+            r.total.toLocaleString() + ' plays in your history.');
+        }, function (e) {
+          say(e && e.message ? e.message : 'Could not import that file.');
+        });
+      });
+      input.click();
     }
 
     var resetArmed = 0;
@@ -196,13 +226,18 @@
       } else if (act === 'smart') {
         encore.setSetting('smart', !encore.settings.smart);
       } else if (act === 'export') {
-        var blob = new Blob([JSON.stringify(encore.exportData(), null, 1)], { type: 'application/json' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'encore-data-' + new Date().toISOString().slice(0, 10) + '.json';
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        (encore.exportAll ? encore.exportAll() : Promise.resolve(encore.exportData())).then(function (data) {
+          var blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'encore-data-' + new Date().toISOString().slice(0, 10) + '.json';
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+          say('Saved ' + data.plays.length.toLocaleString() + ' plays and ' + Object.keys(data.audio || {}).length.toLocaleString() + ' analysed songs.');
+        });
+      } else if (act === 'import') {
+        pickFile();
       } else if (act === 'reset') {
         if (Date.now() - resetArmed < 4000) { encore.reset(); resetArmed = 0; refreshPanel(); return; }
         resetArmed = Date.now();

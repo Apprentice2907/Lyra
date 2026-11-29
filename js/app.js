@@ -1009,6 +1009,13 @@
   window.addEventListener('resize', layout);
   layout();
 
+  // the offline app (sw.js): opens without a connection, keeps your lists
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function (e) { if (window.console) console.warn('[lyra] offline mode is off:', e && e.message); });
+    });
+  }
+
   // first paint without the page transition
   device.classList.add('no-anim');
   applyRoute();

@@ -176,3 +176,21 @@ test('a play left open when the app is killed is finished on the next visit', fu
     }, 5);
   });
 });
+
+test('every logged play is handed on for the full history, after learning', function () {
+  var engine = new FakeEngine(), saved = [], order = [];
+  var sig = new Signals(engine, {
+    saved: new FakeSaved(),
+    onEnd: function (r) { r.reward = 0.5; order.push('end'); },
+    onSaved: function (r) { saved.push(r); order.push('saved'); }
+  });
+  engine.load(song('h1'), true);
+  for (var i = 0; i < 40; i++) { clock.now += 500; engine.pos += 0.5; sig._tick(); }
+  sig.note('next');
+  engine.load(song('h2'), true);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].tid, 'h1');
+  assert.equal(saved[0].reward, 0.5, 'the record the history gets is the one learned from');
+  assert.deepEqual(order, ['end', 'saved']);
+  assert.equal(saved[0], sig.log()[sig.log().length - 1]);
+});

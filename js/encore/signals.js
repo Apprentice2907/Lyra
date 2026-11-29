@@ -14,7 +14,8 @@
    - closing the page saves the open play; the next visit finishes it as
      'close' so nothing is lost when a phone kills the app
 
-   new EncoreSignals(engine, { saved, onStart(rec, track), onEnd(rec), onUnplayable(track) })
+   new EncoreSignals(engine, { saved, onStart(rec, track), onEnd(rec), onSaved(rec), onUnplayable(track) })
+                        onSaved: a finished play was logged (the full history keeps it)
    .note(reason, src)   call right before engine.load():
                         reason 'pick' | 'next' | 'prev' | 'auto'  (why the new song starts)
    .log()               recent finished plays (newest last) */
@@ -227,6 +228,10 @@
       // keep the feature vectors of recent plays only (space)
       for (var i = 0; i < this._log.length - X_KEEP; i++) delete this._log[i].x;
       writeJSON(KEYS.log, this._log);
+      // the full history (archive.js) keeps every play, with its feature vector
+      if (this.opts.onSaved) {
+        try { this.opts.onSaved(out); } catch (e) { if (window.console) console.error('[encore] keeping the play failed', e); }
+      }
     }
   };
 

@@ -1,6 +1,6 @@
 # Encore — the next-song recommender inside LYRA
 
-Encore picks the song that plays after the one you're hearing, and gets better at it with every song. Its learning runs in the browser, on your device: no account, and the play log, profile and model never leave the phone unless you press **Export data**. The one exception is the optional **mood reader** ([docs/MOOD.md](MOOD.md)), which sends the song names of the current session and how you listened to LYRA's server function so Claude can read the mood. It can be switched off in the Encore panel.
+Encore picks the song that plays after the one you're hearing, and gets better at it with every song. Its learning runs in the browser, on your device: no account, and the play log, profile and model never leave the phone unless you press **Export data**. Every play is kept for good on the device (the full history, below), and LYRA opens without a connection. The one exception is the optional **mood reader** ([docs/MOOD.md](MOOD.md)), which sends the song names of the current session and how you listened to LYRA's server function so Claude can read the mood. It can be switched off in the Encore panel.
 
 > **In one line:** an on-device contextual bandit (Bayesian linear Thompson sampling with forgetting and safe exploration). It learns from fine-grained implicit feedback: skip timing, loops, scrubbing, pauses, likes and time of day. It hears every song through in-browser audio analysis (tempo, key, energy, drums, mood).
 
@@ -45,6 +45,26 @@ Every play stores these fields (see the header of `js/encore/profile.js`):
 
 If the phone kills the app, the open play is saved on `pagehide` and finished as "close" on the next visit.
 
+### Everything Encore records, in numbers
+
+| What | How many | Where |
+|---|---|---|
+| Measurements per play | **40**: the song (10: id, title, artist, artists, artist ids, language, album, year, length, play count), when (7: time, hour, weekday, weekend, time block, phone or desktop, app hidden at the start), why it started (2: how, from where), how you listened (10: seconds heard, furthest point, how it ended, pauses, pause time, seeks forward, intro skips, seeks back, restarts, background seconds), volume (4), like and playlist add (2), session (5: session, position, after a skip, replay, demo) | `signals.js` |
+| Added to each play | the reward it earned (1); the **45** numbers the model learned from (*x*); for Encore's own picks, **7** details of the decision (propensity, rank, candidates, source, expected reward, exploring, artist-pacing λ) | `encore.js` |
+| Sound of each song | **26** raw measurements (**72** numbers: length, tempo, pulse, onset and kick rates, loudness, dynamics, brightness, 5 bands, 12-note chroma, key, mode, intro, outro, hook, a 32-point loudness curve, …), described as **12** (energy, intensity, mood, groove, acoustic, BPM, tempo confidence, key, Camelot, 9 timbre numbers, intro, hook) | `dsp.js` |
+| Model | **45** inputs per song; it learns **2,070** numbers (45 weights and a 45 × 45 table of how sure it is) plus artist pacing (5) | `model.js` |
+| Profile | **110** fixed statistics (24 listening hours, 7 weekdays, 5 time blocks × 8, a 7-bin skip-time histogram, 8 listening rates, sessions, transitions, mood regulation, novelty, repeats, year, length, popularity), plus one for each artist (up to 600), album (600), song (1,500), language and decade | `profile.js` |
+
+### The full history (`archive.js`, `history.js`)
+
+The play log in `localStorage` keeps the newest 1,200 plays for the live app, and the feature vectors of the last 300. The **full history** (IndexedDB) keeps every play, with its feature vector, and every song's raw sound analysis, for good. The browser is asked to keep it even when space runs low.
+
+- **Export data** saves the whole history: all plays, all analysed songs, the profile and the full model.
+- **Import data** merges an export from another device, the other address, or a backup. Each play is stored once (start time + song), so importing twice or importing overlapping files never counts a play twice. Encore then **relearns from the whole history, oldest play first**, with the same learning step it takes live (`history.js` `learn()`). The brain you get is the one that would have grown from living through all of it.
+- **Reset** forgets the history too.
+
+Each web address (for example `lyra-tunes.vercel.app` and `lyra-sigma-pearl.vercel.app`) and each device keeps its own history, because browsers keep storage per address. Export on one and Import on the other to bring them together.
+
 ## 3. The reward
 
 The plan's reward table, made continuous and calibrated to you:
@@ -76,7 +96,7 @@ The app decodes JioSaavn's 12 kbps stream at 11025 Hz. That stream has almost no
 - **Structure:** intro length, outro start, the **first strong chorus** ("hook"), silence share, and a 32-point energy curve.
 - **0–1 descriptors** (`describe()`): energy, arousal, valence, danceability, acousticness. They are interpretable heuristics from the music-emotion literature (Gabrielsson & Lindström 2010; Eerola 2011), centred with reference stats measured on 48 catalogue songs. They are designed to be replaced by a trained model without touching the recommender.
 
-**Cost:** median 1.5 s of analysis per song on one desktop core (max 5 s), off the main thread. At most 80 analyses a day (about 35 MB), and none on Save-Data or 2G connections. Results are cached in `localStorage` (least recently used dropped first; 900 songs).
+**Cost:** median 1.5 s of analysis per song on one desktop core (max 5 s), off the main thread. At most 80 analyses a day (about 35 MB), and none on Save-Data or 2G connections. Results are cached in `localStorage` (least recently used dropped first; 900 songs), and every analysis is also kept in the full history.
 
 **Checked against librosa** on the same 46 real songs (`tools/compare_librosa.py`):
 
@@ -138,19 +158,22 @@ All statistics fade with a 45-day half-life, so the profile follows you when you
 - **What plays next.** Your own ordered lists (Liked songs, your playlists) play in order, and Encore takes over when they end. Everything else (Search, Home, Explore, Encore's picks) gets Encore's next song. **Previous** walks back through what you actually heard, and **Next** steps forward again.
 - **Before the first pick is ready** (the first ~3 s, or a slow network), Next plays the best unplayed song from the previous decision, or the next song from your last list.
 - **Explore** becomes "songs for right now" (ranked by the same model, at most two per artist) once Encore has 5 plays.
-- **The panel** (tap *Up next*) shows: why this song; *Not this one* (a clear no that rests the song); *After a sad song*: Learn it / Stay in the mood / Lift me up; what Encore has learned; exactly how the last song was scored; how this song sounds; Smart next on/off; Export data; Reset.
+- **The panel** (tap *Up next*) shows: why this song; *Not this one* (a clear no that rests the song); *After a sad song*: Learn it / Stay in the mood / Lift me up; what Encore has learned; exactly how the last song was scored; how this song sounds; how many plays are kept; Smart next on/off; Export data; Import data; Reset.
+- **Offline** (`sw.js`): the app opens without a connection, with the song lists it has already loaded. Plays are recorded, learned from and kept offline too. Songs themselves still need a connection; they stream from JioSaavn and are never stored.
 - **Files:**
-  - New: `js/encore/{dsp,dsp-worker,features,signals,profile,model,encore,ui}.js`
+  - New: `js/encore/{dsp,dsp-worker,features,signals,profile,model,history,archive,encore,ui}.js`, `sw.js`
   - Changed: `js/app.js` (next/previous/ended, Explore, boot), `js/api.js` (album, playlist search, artist; more song metadata), `js/store.js`, `js/pages.js`, `js/playlists.js`, `index.html`, `css/style.css`
 - **Console:** `Encore.instance` exposes `.up`, `.decision`, `.prof`, `.insights()` and `.learnedWeights()`.
 
 ## 9. Verification
 
-`node --test tests/` runs **54 tests** (the mood reader's 12 are listed in [docs/MOOD.md](MOOD.md)):
+`node --test tests/` runs **83 tests**. Encore's are below; the mood reader's 12 are listed in [docs/MOOD.md](MOOD.md), and the rest cover the music source (6) and the synthetic-data tools (6).
 
 - **DSP (18):** FFT against a naive DFT; tempo on click tracks at 78–174 BPM; key on I–IV–V–I and i–iv–V–i in all 24 keys; drums vs pads; intro and hook detection; resampling; descriptor ordering.
 - **Reward / profile / model (14):** song-version keys; the reward table (including replays you leave at once and scrubbing to the end); skip calibration; time-of-day taste; mood-regulation contrast; half-life fading; pruning; feature ranges; Thompson sampling exploring then settling; forgetting following a change of taste; propensities; stale-model rejection.
-- **Signals (8):** against a fake player that behaves like the real one: skip timing with no fake restart on track switch; restarts, seeks and intro skips; a Previous double-tap; a natural end with auto-advance; pauses vs a natural end; likes and volume; sessions and replays; recovery after the app is killed.
+- **Signals (9):** against a fake player that behaves like the real one: skip timing with no fake restart on track switch; restarts, seeks and intro skips; a Previous double-tap; a natural end with auto-advance; pauses vs a natural end; likes and volume; sessions and replays; recovery after the app is killed; every logged play handed to the full history after learning.
+- **Artist pacing (6):** see §6.
+- **History and offline (10):** `learn()` is exactly the step Encore took inline before; relearning from a reversed, partly duplicated history rebuilds the same profile and model; error, demo and old-format plays are handled; the history keeps each play once, oldest first, as a copy; sound analyses are kept per song; the offline copy covers every file the page loads and never stores songs or the mood reader.
 - **End to end (2):** the simulation below.
 
 **Synthetic listeners** (`node tools/simulate.js`). Three personas with hidden tastes: a night owl who stays sad at night, a morning runner who lifts out of sad songs, and an evening explorer who hates jarring jumps. Encore's real code plays against them for 4 weeks. Listen-through rate, averaged over 5 seeds × 3 personas, with every policy choosing from the same candidate pools:
@@ -186,12 +209,12 @@ Bugs the live test found and fixed:
 - **Audio descriptors are heuristics, not a trained model.** Valence from audio alone is the hardest part of music emotion recognition (r ≈ 0.4–0.5 with human ratings at best).
 - **No instrument tags yet.** Guitar, piano and strings need a trained tagger (CNN). Drums are covered by the percussive share and the kick rate.
 - **Key detection is profile-based** (0.62 MIREX-weighted agreement with librosa).
-- **Learning is per device.** There's no learning across users (no shared server state, by design for now). The mood reader's server function keeps nothing between requests.
+- **Learning is per device.** There's no learning across users (no shared server state, by design for now). Each device and web address keeps its own history; Export and Import bring them together by hand. The mood reader's server function keeps nothing between requests.
 - **The synthetic results are not real-world results** (see above).
 
 ## 11. Next research steps (from the plan)
 
-1. **Real logs.** Use it yourself and with friends, then *Export data*. You get plays with propensities, audio features and the profile, ready for offline evaluation.
+1. **Real logs.** Use it yourself and with friends, then *Export data*. You get every play with its propensity and feature vector, every song's audio features, the profile and the model, ready for offline evaluation.
 2. **Off-policy evaluation:** IPS and doubly robust estimates of new policies on those logs, before shipping them.
 3. **Emotion CNN** (DEAM / PMEmo, mel-spectrograms) to replace the heuristic valence/arousal in `describe()`. The interface stays the same.
 4. **ListenSim in Python:** calibrate personas to the Spotify MSSD / Last.fm session statistics, then run the cross-simulator robustness study.
